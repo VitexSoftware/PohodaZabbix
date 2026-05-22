@@ -20,7 +20,8 @@ namespace VitexSoftware\PohodaZabbix;
  *
  * Used to report critical failures (e.g. mserver_ok=0) immediately rather
  * than waiting for the next Zabbix polling cycle. Requires ZABBIX_SERVER to
- * be set in the environment; silently skips if not configured.
+ * be set in the environment or configured in /etc/zabbix/zabbix_agent2.conf;
+ * silently skips if not configured.
  *
  * Required env var:
  *   ZABBIX_SERVER — Zabbix server or proxy hostname/IP
@@ -44,13 +45,45 @@ class ZabbixSender
     public static function send(string $key, int|float|string $value): bool
     {
         $server = (string) (getenv('ZABBIX_SERVER') ?: '');
+        $host = (string) (getenv('ZABBIX_HOST') ?: '');
+        $port = (string) (getenv('ZABBIX_PORT') ?: '10051');
+
+        if ($server === '' || $host === '') {
+            $configFile = '/etc/zabbix/zabbix_agent2.conf';
+            if (file_exists($configFile) && is_readable($configFile)) {
+                $lines = file($configFile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+                if ($lines !== false) {
+                    foreach ($lines as $line) {
+                        $line = trim($line);
+                        if ($line === '' || str_starts_with($line, '#')) {
+                            continue;
+                        }
+                        $parts = explode('=', $line, 2);
+                        if (count($parts) === 2) {
+                            $k = trim($parts[0]);
+                            $v = trim($parts[1]);
+                            if ($k === 'ServerActive' && $server === '') {
+                                $servers = explode(',', $v);
+                                $server = trim($servers[0]);
+                            } elseif ($k === 'Server' && $server === '') {
+                                $servers = explode(',', $v);
+                                $server = trim($servers[0]);
+                            } elseif ($k === 'Hostname' && $host === '') {
+                                $host = $v;
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         if ($server === '') {
             return false;
         }
 
-        $host = (string) (getenv('ZABBIX_HOST') ?: gethostname());
-        $port = (string) (getenv('ZABBIX_PORT') ?: '10051');
+        if ($host === '') {
+            $host = (string) gethostname();
+        }
 
         $args = [
             'zabbix_sender',

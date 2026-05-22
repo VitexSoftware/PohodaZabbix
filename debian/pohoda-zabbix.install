@@ -1,0 +1,5 @@
+src/* usr/share/pohoda-zabbix/src/
+bin/* usr/share/pohoda-zabbix/bin/
+zabbix/pohoda-digest.conf etc/zabbix/zabbix_agent2.d/
+pohoda-zabbix.svg usr/share/icons/hicolor/scalable/apps/
+com.vitexsoftware.pohoda-zabbix.metainfo.xml usr/share/metainfo/
