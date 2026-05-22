@@ -20,6 +20,7 @@ use VitexSoftware\DigestModules\Core\ZabbixOutputInterface;
 use VitexSoftware\DigestModules\Modules;
 use VitexSoftware\PohodaZabbix\DataProvider\PohodaDataProvider;
 use VitexSoftware\PohodaZabbix\Modules\BankWithoutAttachment;
+use VitexSoftware\PohodaZabbix\ZabbixSender;
 
 /**
  * Business metrics feeder for Zabbix from Pohoda via digest modules.
@@ -301,6 +302,10 @@ class DigestFeeder
 
         $digestData = $moduleRunner->run($period);
         $metrics    = $this->extractZabbixMetrics($digestData);
+
+        if (($metrics[self::METRIC_PREFIX . 'mserver_ok'] ?? 1) === 0) {
+            ZabbixSender::send(self::METRIC_PREFIX . 'mserver_ok', 0);
+        }
 
         $json = json_encode($metrics, \JSON_UNESCAPED_UNICODE | \JSON_UNESCAPED_SLASHES);
         @file_put_contents($this->cacheFile($period), $json, \LOCK_EX);

@@ -10,3 +10,4 @@ composer.lock
 debian/pohoda-zabbix/
 debian/.debhelper/
 debian/tmp/
+.env

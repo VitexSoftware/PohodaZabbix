@@ -10,8 +10,7 @@ Rules-Requires-Root: no
 Package: pohoda-zabbix
 Architecture: all
 Depends: ${misc:Depends}, php-cli (>= 8.1), php-vitexsoftware-digest-modules,
- php-vitexsoftware-pohoda-connector, zabbix-agent2 | zabbix-agent
-Recommends: zabbix-agent2
+ php-vitexsoftware-pohoda-connector, zabbix-agent2
 Description: Zabbix monitoring for Pohoda accounting
  Business metrics monitoring for Pohoda accounting system using Zabbix.
  Collects data via shared digest modules through the Pohoda mServer API.
