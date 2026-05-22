@@ -10,13 +10,16 @@
        Collects data via shared digest modules through the Pohoda mServer API.</p>
     <p>Monitored metrics include:</p>
     <ul>
+      <li>mServer health status with DISASTER-level Zabbix alerting on HTTP 500 or connection failure</li>
+      <li>Bank transactions missing a PDF document or URL attachment (e.g. SharePoint)</li>
       <li>Debtors count, total amount, and max overdue days</li>
       <li>Waiting income and waiting payments</li>
       <li>Unmatched bank payments</li>
       <li>Invoice and payment counts</li>
-      <li>Pohoda mServer connectivity status</li>
     </ul>
-    <p>Results are cached for 5 minutes to reduce mServer load.
+    <p>Bank statements are fetched via raw mServer XML so attachment metadata
+       (files, URL addresses) is preserved for monitoring.
+       Results are cached for 5 minutes to reduce mServer load.
        Compatible with Zabbix Agent 2 and Zabbix Agent.</p>
   </description>
   <icon type="stock">pohoda-zabbix</icon>
@@ -28,6 +31,27 @@
     <binary>pohoda-zabbix-digest</binary>
     <binary>pohoda-zabbix-status</binary>
   </provides>
+  <releases>
+    <release version="0.3.0" date="2026-05-22">
+      <description>
+        <ul>
+          <li>Add bank_without_attachment.count metric — detects bank movements missing a PDF or URL attachment</li>
+          <li>Add mserver_ok metric (1=OK, 0=error) for DISASTER-level Zabbix alerting on HTTP 500 or connection failure</li>
+          <li>Bank statements now fetched via raw mServer XML preserving attachment and summary data</li>
+          <li>Module failures (HTTP 5xx) are propagated as RuntimeException instead of silent empty results</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.2.0" date="2025-05-08">
+      <description>
+        <ul>
+          <li>Add --period option to pohoda-zabbix-digest (month, year, YYYY)</li>
+          <li>Add PohodaDataProvider with dateTill fix and isOnline connectivity check</li>
+          <li>Switch all dependencies to Packagist</li>
+        </ul>
+      </description>
+    </release>
+  </releases>
   <url type="homepage">https://github.com/VitexSoftware/PohodaZabbix</url>
   <url type="bugtracker">https://github.com/VitexSoftware/PohodaZabbix/issues</url>
   <url type="vcs-browser">https://github.com/VitexSoftware/PohodaZabbix</url>

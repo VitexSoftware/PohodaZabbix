@@ -19,6 +19,7 @@ use VitexSoftware\DigestModules\Core\ModuleRunner;
 use VitexSoftware\DigestModules\Core\ZabbixOutputInterface;
 use VitexSoftware\DigestModules\Modules;
 use VitexSoftware\PohodaZabbix\DataProvider\PohodaDataProvider;
+use VitexSoftware\PohodaZabbix\Modules\BankWithoutAttachment;
 
 /**
  * Business metrics feeder for Zabbix from Pohoda via digest modules.
@@ -41,14 +42,15 @@ class DigestFeeder
 
     /** @var array<string, string> Modules to run for Zabbix metrics */
     private const ZABBIX_MODULES = [
-        'debtors' => Modules\Debtors::class,
-        'outcoming_invoices' => Modules\OutcomingInvoices::class,
-        'incoming_invoices' => Modules\IncomingInvoices::class,
-        'incoming_payments' => Modules\IncomingPayments::class,
-        'outcoming_payments' => Modules\OutcomingPayments::class,
-        'waiting_income' => Modules\WaitingIncome::class,
-        'waiting_payments' => Modules\WaitingPayments::class,
-        'unmatched_payments' => Modules\UnmatchedPayments::class,
+        'debtors'                  => Modules\Debtors::class,
+        'outcoming_invoices'       => Modules\OutcomingInvoices::class,
+        'incoming_invoices'        => Modules\IncomingInvoices::class,
+        'incoming_payments'        => Modules\IncomingPayments::class,
+        'outcoming_payments'       => Modules\OutcomingPayments::class,
+        'waiting_income'           => Modules\WaitingIncome::class,
+        'waiting_payments'         => Modules\WaitingPayments::class,
+        'unmatched_payments'       => Modules\UnmatchedPayments::class,
+        'bank_without_attachment'  => BankWithoutAttachment::class,
     ];
 
     private string $cacheDir;
@@ -290,11 +292,15 @@ class DigestFeeder
         $moduleRunner = new ModuleRunner($dataProvider);
 
         foreach (self::ZABBIX_MODULES as $key => $class) {
-            $moduleRunner->addModule($key, $class);
+            try {
+                $moduleRunner->addModule($key, $class);
+            } catch (\InvalidArgumentException $e) {
+                error_log('pohoda-zabbix: skipping module ' . $key . ': ' . $e->getMessage());
+            }
         }
 
         $digestData = $moduleRunner->run($period);
-        $metrics = $this->extractZabbixMetrics($digestData);
+        $metrics    = $this->extractZabbixMetrics($digestData);
 
         $json = json_encode($metrics, \JSON_UNESCAPED_UNICODE | \JSON_UNESCAPED_SLASHES);
         @file_put_contents($this->cacheFile($period), $json, \LOCK_EX);
@@ -303,19 +309,33 @@ class DigestFeeder
     }
 
     /**
+     * Extract Zabbix key→value pairs from digest module results.
+     *
+     * Also emits pohoda.digest.mserver_ok:
+     *   1 — all modules succeeded
+     *   0 — at least one module failed (server error, HTTP 5xx, …)
+     * Configure a Zabbix trigger on this item with DISASTER severity so that
+     * any mServer outage is immediately escalated.
+     *
      * @param array<string, mixed> $digestData
      *
      * @return array<string, int|float|string>
      */
     private function extractZabbixMetrics(array $digestData): array
     {
-        $metrics = [];
-        $modules = $digestData['modules'] ?? [];
+        $metrics   = [];
+        $modules   = $digestData['modules'] ?? [];
+        $mserverOk = 1;
 
         foreach (self::ZABBIX_MODULES as $key => $class) {
             $moduleData = $modules[$key] ?? [];
 
-            if (empty($moduleData) || !($moduleData['success'] ?? false)) {
+            if (empty($moduleData)) {
+                continue;
+            }
+
+            if (!($moduleData['success'] ?? false)) {
+                $mserverOk = 0; // Module ran but failed — treat as server-side problem
                 continue;
             }
 
@@ -334,7 +354,8 @@ class DigestFeeder
             }
         }
 
-        $metrics[self::METRIC_PREFIX . 'last_run'] = time();
+        $metrics[self::METRIC_PREFIX . 'mserver_ok'] = $mserverOk;
+        $metrics[self::METRIC_PREFIX . 'last_run']   = time();
 
         return $metrics;
     }

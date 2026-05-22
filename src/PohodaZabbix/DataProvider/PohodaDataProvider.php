@@ -27,10 +27,16 @@ use VitexSoftware\DigestModules\Core\DataProviderInterface;
  * required by the Zabbix digest modules. Contacts and products are
  * not supported; those belong in the reporting (Pohoda-Digest) project.
  *
+ * Bank statements are fetched via raw XML to capture attachment metadata
+ * (files, URL addresses) that the standard processBank() pipeline discards.
+ *
  * @author Vítězslav Dvořák <info@vitexsoftware.cz>
  */
 class PohodaDataProvider implements DataProviderInterface
 {
+    /** Filter by attachment presence: true = has attachment, false = no attachment. */
+    public const FILTER_HAS_ATTACHMENT = 'has_attachment';
+
     private array $connectionInfo;
 
     public function __construct(array $config = [])
@@ -112,7 +118,7 @@ class PohodaDataProvider implements DataProviderInterface
     {
         return \in_array($feature, [
             'date_filtering', 'payment_status', 'document_types',
-            'multi_currency', 'overdue_tracking',
+            'multi_currency', 'overdue_tracking', 'attachment_tracking',
         ], true);
     }
 
@@ -225,6 +231,13 @@ class PohodaDataProvider implements DataProviderInterface
 
                     break;
 
+                case self::FILTER_HAS_ATTACHMENT:
+                    $want = (bool) $value;
+                    $postFilters[] = static fn (array $r): bool =>
+                        ($r['has_attachment'] ?? false) === $want;
+
+                    break;
+
                 case DataProviderInterface::FILTER_LIMIT:
                     break;
             }
@@ -248,19 +261,185 @@ class PohodaDataProvider implements DataProviderInterface
         }
     }
 
+    /**
+     * Fetch bank statements from Pohoda via raw XML to capture attachment metadata.
+     *
+     * The standard getColumnsFromPohoda() pipeline discards the <bnk:attachments>
+     * section; parsing the raw response preserves it so callers can filter by
+     * has_attachment.
+     *
+     * Any non-2xx response (e.g. HTTP 500 — mServer internal error, data file not
+     * open, authentication failure) is thrown as \RuntimeException so the calling
+     * module can report success=false and the DigestFeeder can set mserver_ok=0.
+     *
+     * @throws \RuntimeException on HTTP error from the mServer
+     */
     private static function fetchBankStatements(array $filter): array
     {
-        try {
-            $raw = (new Bank())->loadFromPohoda($filter);
+        $bankClient = new Bank();
+        $rawXml     = $bankClient->getPohodaXML($filter ?: null);
 
-            return \is_array($raw)
-                ? array_map(self::normalizeBank(...), $raw)
-                : [];
-        } catch (\Exception $e) {
-            error_log('Pohoda bank fetch error: ' . $e->getMessage());
+        if ($rawXml === null) {
+            $code = $bankClient->lastResponseCode ?? 0;
+            $msg  = $bankClient->lastResponseMessage ?? '';
+            throw new \RuntimeException(
+                sprintf('Pohoda mServer error (HTTP %d)%s', $code, $msg !== '' ? ': ' . $msg : ''),
+                $code,
+            );
+        }
 
+        return self::parseBankXml($rawXml);
+    }
+
+    /**
+     * Parse the raw mServer XML response for bank records.
+     *
+     * Uses local-name() XPath predicates to remain namespace-agnostic.
+     *
+     * @return array<array<string,mixed>>
+     */
+    private static function parseBankXml(string $rawXml): array
+    {
+        libxml_use_internal_errors(true);
+        $xml = simplexml_load_string($rawXml, 'SimpleXMLElement', \LIBXML_NOCDATA);
+        libxml_use_internal_errors(false);
+
+        if ($xml === false) {
             return [];
         }
+
+        $bankNodes = $xml->xpath('//*[local-name()="bank"][@version]');
+
+        if (!\is_array($bankNodes) || $bankNodes === []) {
+            return [];
+        }
+
+        $results = [];
+
+        foreach ($bankNodes as $bankNode) {
+            $record = self::normalizeBankNode($bankNode);
+
+            if ($record !== null) {
+                $results[] = $record;
+            }
+        }
+
+        return $results;
+    }
+
+    /**
+     * Normalize a single <lst:bank> SimpleXML node into a neutral field array.
+     *
+     * @return array<string,mixed>|null
+     */
+    private static function normalizeBankNode(\SimpleXMLElement $bankNode): ?array
+    {
+        $headers = $bankNode->xpath('.//*[local-name()="bankHeader"]');
+
+        if (empty($headers)) {
+            return null;
+        }
+
+        $header = $headers[0];
+
+        // Scalar field extractor: returns first text match within $ctx
+        $get = static function (string $localName, ?\SimpleXMLElement $ctx = null) use ($header): string {
+            $nodes = ($ctx ?? $header)->xpath('.//*[local-name()="' . $localName . '"]');
+
+            return $nodes ? (string) $nodes[0] : '';
+        };
+
+        // ── Amounts from bankSummary ─────────────────────────────────────────
+        $amount        = 0.0;
+        $amountForeign = 0.0;
+        $currency      = 'CZK';
+
+        $summaries = $bankNode->xpath('.//*[local-name()="bankSummary"]');
+
+        if (!empty($summaries)) {
+            $summary = $summaries[0];
+
+            // Home currency amount (signed: positive = income, negative = expense)
+            $homeNodes = $summary->xpath('.//*[local-name()="homeCurrency"]');
+
+            if (!empty($homeNodes)) {
+                $priceNodes = $homeNodes[0]->xpath('.//*[local-name()="priceNone" or local-name()="price"]');
+                $amount     = $priceNodes ? (float) $priceNodes[0] : 0.0;
+            }
+
+            // Foreign currency
+            $foreignNodes = $summary->xpath('.//*[local-name()="foreignCurrency"]');
+
+            if (!empty($foreignNodes)) {
+                $foreign = $foreignNodes[0];
+
+                $idsNodes = $foreign->xpath('.//*[local-name()="currency"]/*[local-name()="ids"]');
+
+                if (!empty($idsNodes)) {
+                    $currency = (string) $idsNodes[0];
+                }
+
+                $priceNodes    = $foreign->xpath('.//*[local-name()="priceSum" or local-name()="priceNone" or local-name()="price"]');
+                $amountForeign = $priceNodes ? (float) $priceNodes[0] : 0.0;
+            }
+        }
+
+        // ── Partner name ─────────────────────────────────────────────────────
+        $company      = '';
+        $partnerNodes = $header->xpath('.//*[local-name()="partnerIdentity"]');
+
+        if (!empty($partnerNodes)) {
+            $nameNodes = $partnerNodes[0]->xpath('.//*[local-name()="name"]');
+            $company   = !empty($nameNodes) ? (string) $nameNodes[0] : '';
+        }
+
+        // ── Pohoda bank account (company's own account, not partner's) ───────
+        $bankAccount  = '';
+        $accountNodes = $header->xpath('./*[local-name()="account"]');
+
+        if (!empty($accountNodes)) {
+            $idsNodes    = $accountNodes[0]->xpath('.//*[local-name()="ids"]');
+            $bankAccount = !empty($idsNodes) ? (string) $idsNodes[0] : '';
+        }
+
+        // ── Accounted / matched flags ─────────────────────────────────────────
+        // Pohoda returns these in linkedDocuments or liquidation sections;
+        // default to false when not present in the export.
+        $accountingNodes = $bankNode->xpath('.//*[local-name()="accountingDocument"]');
+        $pairedNodes     = $bankNode->xpath('.//*[local-name()="paired"]');
+        $accounted       = !empty($accountingNodes) && strtolower((string) $accountingNodes[0]) !== 'false';
+        $matched         = !empty($pairedNodes) && strtolower((string) $pairedNodes[0]) !== 'false';
+
+        // ── Attachment detection ─────────────────────────────────────────────
+        // has_attachment = true when <attachments> contains at least one
+        // <files><file>…</file></files> element OR one <urlAddress> element.
+        $hasAttachment     = false;
+        $attachmentSection = $bankNode->xpath('.//*[local-name()="attachments"]');
+
+        if (!empty($attachmentSection)) {
+            $att      = $attachmentSection[0];
+            $fileNodes = $att->xpath('.//*[local-name()="file"]');
+            $urlNodes  = $att->xpath('.//*[local-name()="urlAddress"]');
+            $hasAttachment = !empty($fileNodes) || !empty($urlNodes);
+        }
+
+        return [
+            DataProviderInterface::FIELD_CODE                 => $get('number'),
+            DataProviderInterface::FIELD_DATE                 => $get('dateStatement'),
+            DataProviderInterface::FIELD_COMPANY              => $company,
+            DataProviderInterface::FIELD_DESCRIPTION          => $get('text') ?: $get('note'),
+            DataProviderInterface::FIELD_BANK_ACCOUNT         => $bankAccount,
+            DataProviderInterface::FIELD_CURRENCY             => $currency,
+            DataProviderInterface::FIELD_TOTAL_AMOUNT         => abs($amount),
+            DataProviderInterface::FIELD_TOTAL_AMOUNT_FOREIGN => abs($amountForeign),
+            DataProviderInterface::FIELD_DIRECTION            => $amount >= 0
+                ? DataProviderInterface::DIRECTION_INCOMING
+                : DataProviderInterface::DIRECTION_OUTGOING,
+            DataProviderInterface::FIELD_CANCELLED            => false,
+            DataProviderInterface::FIELD_ACCOUNTED            => $accounted,
+            DataProviderInterface::FIELD_MATCHED              => $matched,
+            'has_attachment'                                   => $hasAttachment,
+        ];
     }
 
     private static function normalizeInvoice(array $inv, string $invoiceType): array
@@ -288,29 +467,6 @@ class PohodaDataProvider implements DataProviderInterface
             ),
             DataProviderInterface::FIELD_CANCELLED               =>
                 strtolower((string) ($inv['state'] ?? '')) === 'cancelled',
-        ];
-    }
-
-    private static function normalizeBank(array $tx): array
-    {
-        $home   = $tx['homeCurrency'] ?? [];
-        $amount = self::amount($home);
-
-        return [
-            DataProviderInterface::FIELD_CODE                 => (string) ($tx['number'] ?? ''),
-            DataProviderInterface::FIELD_DATE                 => (string) ($tx['date'] ?? $tx['dateStatement'] ?? ''),
-            DataProviderInterface::FIELD_COMPANY              => (string) (($tx['partnerIdentity']['address'] ?? $tx['address'] ?? [])['name'] ?? ''),
-            DataProviderInterface::FIELD_DESCRIPTION          => (string) ($tx['text'] ?? $tx['note'] ?? ''),
-            DataProviderInterface::FIELD_BANK_ACCOUNT         => (string) ($tx['account'] ?? ''),
-            DataProviderInterface::FIELD_CURRENCY             => self::currency($home),
-            DataProviderInterface::FIELD_TOTAL_AMOUNT         => abs($amount),
-            DataProviderInterface::FIELD_TOTAL_AMOUNT_FOREIGN => abs(self::amount($tx['foreignCurrency'] ?? [])),
-            DataProviderInterface::FIELD_DIRECTION            => $amount >= 0
-                ? DataProviderInterface::DIRECTION_INCOMING
-                : DataProviderInterface::DIRECTION_OUTGOING,
-            DataProviderInterface::FIELD_CANCELLED            => false,
-            DataProviderInterface::FIELD_ACCOUNTED            => (bool) ($tx['accountingDocument'] ?? false),
-            DataProviderInterface::FIELD_MATCHED              => (bool) ($tx['paired'] ?? false),
         ];
     }
 

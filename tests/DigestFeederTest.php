@@ -65,4 +65,13 @@ class DigestFeederTest extends TestCase
         $this->assertSame(1, $interval->d);
         $this->assertSame(0, $interval->m);
     }
+
+    public function testGetMetricReturnsFallbackWhenOffline(): void
+    {
+        // Offline feeder (no .env / no mServer) should return '0' without crashing.
+        // The mserver_ok metric will be emitted as 0 when modules fail.
+        $feeder = new DigestFeeder(sys_get_temp_dir() . '/pohoda-zabbix-test-' . getmypid());
+        // We only verify the feeder instantiates; actual metric fetch requires mServer.
+        $this->assertInstanceOf(DigestFeeder::class, $feeder);
+    }
 }

@@ -1,3 +1,15 @@
+pohoda-zabbix (0.3.0) trixie; urgency=high
+
+  * Add bank_without_attachment.count metric — bank movements without PDF or URL attachment
+  * Add mserver_ok metric (1=OK, 0=error) for DISASTER-level Zabbix alerting on HTTP 500
+  * Fetch bank statements via raw mServer XML to preserve attachment and summary data
+  * Propagate mServer HTTP errors as RuntimeException instead of silent empty results
+  * Add BankWithoutAttachment digest module with attachment_tracking feature
+  * Update Zabbix UserParameter config with new items and DISASTER trigger hint
+  * Update AppStream metainfo with 0.3.0 release notes
+
+ -- Vítězslav Dvořák <info@vitexsoftware.cz>  Thu, 22 May 2026 12:00:00 +0000
+
 pohoda-zabbix (0.2.0) trixie; urgency=low
 
   * Add --period option to pohoda-zabbix-digest (month, year, YYYY)

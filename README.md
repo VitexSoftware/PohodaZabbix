@@ -1,5 +1,7 @@
 # Pohoda Zabbix
 
+![pohoda-zabbix](pohoda-zabbix.svg)
+
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 Monitor your **Pohoda** accounting system using **Zabbix** — business metrics collected via digest modules through the Pohoda mServer API.
@@ -8,6 +10,7 @@ Monitor your **Pohoda** accounting system using **Zabbix** — business metrics 
 
 | Metric Key | Description |
 |---|---|
+| `pohoda.digest.mserver_ok` | **mServer health: 1=OK, 0=error** — trigger DISASTER on 0 |
 | `pohoda.digest.debtors.count` | Number of companies with overdue invoices |
 | `pohoda.digest.debtors.invoices_count` | Total overdue invoice count |
 | `pohoda.digest.debtors.overdue_0_30` | Overdue invoices 0–30 days |
@@ -28,10 +31,31 @@ Monitor your **Pohoda** accounting system using **Zabbix** — business metrics 
 | `pohoda.digest.waiting_payments.total_amount` | Unpaid incoming invoices total |
 | `pohoda.digest.unmatched_payments.count` | Unmatched bank payments count |
 | `pohoda.digest.unmatched_payments.total_amount` | Unmatched bank payments total |
+| `pohoda.digest.bank_without_attachment.count` | Bank transactions with no PDF or URL attachment |
 | `pohoda.server.connectivity` | mServer connectivity (1/0) |
 | `pohoda.digest.last_run` | Last collection timestamp |
 
 Results are cached per period for 5 minutes to reduce mServer load.
+
+## Zabbix Disaster Alert — mServer Health
+
+The metric `pohoda.digest.mserver_ok` is **1** when all data modules succeed and **0** when any module fails (HTTP 500, authentication error, data file not open, etc.).
+
+Recommended Zabbix trigger (severity **DISASTER**):
+
+```
+{<hostname>:pohoda.digest.mserver_ok.last()}=0
+```
+
+When the mServer returns HTTP 500, the error is thrown as a `RuntimeException`, propagated through the digest module pipeline, and immediately reflected in `mserver_ok=0` — no silent data loss.
+
+## Bank Transactions Without Attachment
+
+`pohoda.digest.bank_without_attachment.count` counts bank movements that have neither a **PDF document** nor a **URL link** (e.g. SharePoint) attached in Pohoda's *Dokumenty* tab.
+
+Attachment detection reads `<bnk:attachments>` directly from the raw mServer XML response:
+- `<typ:files><typ:file>` — file attachments (PDF, etc.)
+- `<typ:urlAddress>` — URL links (SharePoint and similar)
 
 ## Requirements
 
@@ -84,7 +108,7 @@ pohoda-zabbix-digest --period=month         # last 30 days (default)
 
 # Single metric value
 pohoda-zabbix-digest debtors.count
-pohoda-zabbix-digest --metric=debtors.count
+pohoda-zabbix-digest --metric=mserver_ok
 
 # Debug mode (pretty-printed JSON)
 pohoda-zabbix-digest --debug
@@ -118,7 +142,9 @@ bin/
 src/PohodaZabbix/
   DigestFeeder.php            # Core metrics collector with period-aware caching
   DataProvider/
-    PohodaDataProvider.php    # Pohoda mServer data provider
+    PohodaDataProvider.php    # Pohoda mServer data provider (raw XML, attachment detection)
+  Modules/
+    BankWithoutAttachment.php # Bank transactions without PDF/URL attachment
 zabbix/
   pohoda-digest.conf      # Zabbix agent UserParameter config
 debian/                   # Debian packaging
